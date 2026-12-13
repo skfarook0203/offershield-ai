@@ -145,6 +145,7 @@ const SEED_OBSERVATIONS: ObservationRecord[] = [
 ];
 
 let memoryStore: Map<string, ObservationRecord> | null = null;
+let bypassDiskForTests = false;
 
 function normalizeKey(raw: string): string {
   return raw
@@ -161,7 +162,7 @@ function loadStore(): Map<string, ObservationRecord> {
     map.set(seed.key, { ...seed, tactics: [...seed.tactics] });
   }
 
-  if (process.env.NODE_ENV !== "test") {
+  if (process.env.NODE_ENV !== "test" && !bypassDiskForTests) {
     try {
       if (fs.existsSync(STORE_PATH)) {
         const parsed = JSON.parse(fs.readFileSync(STORE_PATH, "utf8")) as unknown;
@@ -184,7 +185,7 @@ function loadStore(): Map<string, ObservationRecord> {
 }
 
 function persistStore(map: Map<string, ObservationRecord>): void {
-  if (process.env.NODE_ENV === "test") return;
+  if (process.env.NODE_ENV === "test" || bypassDiskForTests) return;
   try {
     const entries = [...map.values()].slice(-MAX_RECORDS);
     fs.writeFileSync(STORE_PATH, JSON.stringify(entries), "utf8");
@@ -365,5 +366,6 @@ export function recordUserFeedback(input: {
 
 /** Test helper */
 export function resetObservationStore(): void {
+  bypassDiskForTests = true;
   memoryStore = null;
 }
