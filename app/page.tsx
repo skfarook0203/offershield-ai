@@ -1,19 +1,30 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import {
   AlertTriangle,
+  AtSign,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
+  ExternalLink,
+  FileText,
   FileWarning,
+  IndianRupee,
+  Link2,
   Loader2,
   Mail,
+  PhoneCall,
+  RotateCcw,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Trash2,
+  Wallet,
   Zap,
 } from "lucide-react";
+import type { ExtractedSignals } from "../lib/signals";
 
 type Channel = "WhatsApp / Telegram" | "LinkedIn DM" | "Email Offer";
 
@@ -35,8 +46,17 @@ interface AnalysisResult {
 
 interface AnalyzeResponse {
   result: AnalysisResult;
+  signals?: ExtractedSignals;
   latencyMs: number;
-  model?: string;
+}
+
+interface ScanHistoryItem {
+  id: string;
+  createdAt: string;
+  channel: Channel;
+  snippet: string;
+  fullText: string;
+  response: AnalyzeResponse;
 }
 
 interface DemoPreset {
@@ -44,6 +64,106 @@ interface DemoPreset {
   label: string;
   channel: Channel;
   text: string;
+}
+
+const MAX_MESSAGE_CHARS = 20_000;
+const HISTORY_STORAGE_KEY = "offershield_recent_scans_v1";
+const MAX_HISTORY_ITEMS = 5;
+const EMPTY_HISTORY: ScanHistoryItem[] = [];
+
+const historyListeners = new Set<() => void>();
+let cachedHistoryRaw: string | null = null;
+let cachedHistoryParsed: ScanHistoryItem[] = EMPTY_HISTORY;
+
+function notifyHistoryChange() {
+  for (const listener of historyListeners) listener();
+}
+
+function subscribeHistory(listener: () => void) {
+  historyListeners.add(listener);
+  if (typeof window === "undefined") {
+    return () => {
+      historyListeners.delete(listener);
+    };
+  }
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === HISTORY_STORAGE_KEY) listener();
+  };
+  window.addEventListener("storage", onStorage);
+  return () => {
+    historyListeners.delete(listener);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+function getHistorySnapshot(): ScanHistoryItem[] {
+  if (typeof window === "undefined") return EMPTY_HISTORY;
+  try {
+    const raw = window.localStorage.getItem(HISTORY_STORAGE_KEY);
+    if (raw === cachedHistoryRaw) return cachedHistoryParsed;
+    cachedHistoryRaw = raw;
+    if (!raw) {
+      cachedHistoryParsed = EMPTY_HISTORY;
+      return cachedHistoryParsed;
+    }
+    const parsed = JSON.parse(raw) as unknown;
+    cachedHistoryParsed = Array.isArray(parsed)
+      ? (parsed.slice(0, MAX_HISTORY_ITEMS) as ScanHistoryItem[])
+      : EMPTY_HISTORY;
+    return cachedHistoryParsed;
+  } catch {
+    return EMPTY_HISTORY;
+  }
+}
+
+function getServerHistorySnapshot(): ScanHistoryItem[] {
+  return EMPTY_HISTORY;
+}
+
+function buildHistoryItem(
+  channel: Channel,
+  targetText: string,
+  data: AnalyzeResponse
+): ScanHistoryItem {
+  return {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    createdAt: new Date().toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+    }),
+    channel,
+    snippet: targetText.trim().slice(0, 90),
+    fullText: targetText,
+    response: data,
+  };
+}
+
+function saveHistoryEntry(entry: ScanHistoryItem) {
+  const current = getHistorySnapshot();
+  const next = [
+    entry,
+    ...current.filter((item) => item.fullText !== entry.fullText),
+  ].slice(0, MAX_HISTORY_ITEMS);
+  try {
+    const serialized = JSON.stringify(next);
+    window.localStorage.setItem(HISTORY_STORAGE_KEY, serialized);
+    cachedHistoryRaw = serialized;
+    cachedHistoryParsed = next;
+    notifyHistoryChange();
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+function clearStoredHistory() {
+  try {
+    window.localStorage.removeItem(HISTORY_STORAGE_KEY);
+    cachedHistoryRaw = null;
+    cachedHistoryParsed = EMPTY_HISTORY;
+    notifyHistoryChange();
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 const CHANNELS: Channel[] = [
@@ -115,21 +235,79 @@ function getRiskTheme(score: number) {
   };
 }
 
+function formatSafetyReport(
+  analysis: AnalyzeResponse,
+  channel: Channel
+): string {
+  const { result, latencyMs } = analysis;
+  const redFlagsText = result.redFlags.length
+    ? result.redFlags
+        .map((f) => `- [${f.severity.toUpperCase()}] ${f.title}: ${f.detail}`)
+        .join("\n")
+    : "- None detected";
+  const greenFlagsText = result.greenFlags.length
+    ? result.greenFlags.map((g) => `- ${g}`).join("\n")
+    : "- None identified";
+  const nextStepsText = result.nextSteps.length
+    ? result.nextSteps.map((s) => `- [ ] ${s}`).join("\n")
+    : "- Verify directly via the official company careers page";
+
+  return [
+    "OfferShield AI — Offer Safety Report",
+    `Channel: ${channel}`,
+    `Risk Score: ${result.riskScore}/100`,
+    `Verdict: ${result.verdict}`,
+    "",
+    `Summary: ${result.summary}`,
+    "",
+    "Detected Red Flags:",
+    redFlagsText,
+    "",
+    "Legitimacy Signals:",
+    greenFlagsText,
+    "",
+    "Recommended Next Steps:",
+    nextStepsText,
+    "",
+    `Analyzed via Adaption in ${latencyMs}ms`,
+  ].join("\n");
+}
+
+function hasAnySignals(signals?: ExtractedSignals): boolean {
+  if (!signals) return false;
+  return (
+    signals.upiIds.length > 0 ||
+    signals.emails.length > 0 ||
+    signals.telegramHandles.length > 0 ||
+    signals.urls.length > 0 ||
+    signals.feeMentions.length > 0
+  );
+}
+
 export default function Home() {
   const [channel, setChannel] = useState<Channel>("WhatsApp / Telegram");
   const [text, setText] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorRef, setErrorRef] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState<AnalyzeResponse | null>(null);
   const [checkedSteps, setCheckedSteps] = useState<Record<number, boolean>>({});
-  const [copied, setCopied] = useState(false);
+  const [copiedEmail, setCopiedEmail] = useState(false);
+  const [copiedReport, setCopiedReport] = useState(false);
+  const history = useSyncExternalStore(
+    subscribeHistory,
+    getHistorySnapshot,
+    getServerHistorySnapshot
+  );
 
   async function runAnalysis(targetText: string, targetChannel: Channel) {
     if (!targetText.trim() || loading) return;
 
     setLoading(true);
     setError(null);
-    setCopied(false);
+    setErrorRef(null);
+    setCopiedEmail(false);
+    setCopiedReport(false);
     setCheckedSteps({});
 
     try {
@@ -139,13 +317,27 @@ export default function Home() {
         body: JSON.stringify({ text: targetText, channel: targetChannel }),
       });
 
-      const data = await response.json();
+      // A proxy or platform error page may not be JSON: never render raw HTML.
+      const payload: unknown = await response.json().catch(() => null);
 
       if (!response.ok) {
-        throw new Error(data.error || "Failed to analyze the message.");
+        const errBody = payload as {
+          error?: unknown;
+          requestId?: unknown;
+        } | null;
+        setErrorRef(
+          typeof errBody?.requestId === "string" ? errBody.requestId : null
+        );
+        throw new Error(
+          typeof errBody?.error === "string" && errBody.error
+            ? errBody.error
+            : "Failed to analyze the message."
+        );
       }
 
-      setAnalysis(data as AnalyzeResponse);
+      const data = payload as AnalyzeResponse;
+      setAnalysis(data);
+      saveHistoryEntry(buildHistoryItem(targetChannel, targetText, data));
     } catch (err) {
       setAnalysis(null);
       setError(
@@ -164,16 +356,51 @@ export default function Home() {
     void runAnalysis(preset.text, preset.channel);
   }
 
+  function handleClearInput() {
+    setText("");
+    setError(null);
+    setErrorRef(null);
+    setAnalysis(null);
+    setCheckedSteps({});
+    setCopiedEmail(false);
+    setCopiedReport(false);
+  }
+
+  function handleRestoreScan(item: ScanHistoryItem) {
+    setChannel(item.channel);
+    setText(item.fullText);
+    setError(null);
+    setErrorRef(null);
+    setCheckedSteps({});
+    setCopiedEmail(false);
+    setCopiedReport(false);
+    setAnalysis(item.response);
+  }
+
   async function handleCopyEmail() {
     const email = analysis?.result.verificationEmail;
     if (!email) return;
 
     try {
       await navigator.clipboard.writeText(email);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      setCopiedEmail(true);
+      setTimeout(() => setCopiedEmail(false), 2000);
     } catch {
-      setCopied(false);
+      setCopiedEmail(false);
+    }
+  }
+
+  async function handleCopyReport() {
+    if (!analysis) return;
+
+    try {
+      await navigator.clipboard.writeText(
+        formatSafetyReport(analysis, channel)
+      );
+      setCopiedReport(true);
+      setTimeout(() => setCopiedReport(false), 2000);
+    } catch {
+      setCopiedReport(false);
     }
   }
 
@@ -185,9 +412,10 @@ export default function Home() {
     ? Math.max(0, Math.min(100, Math.round(analysis.result.riskScore ?? 0)))
     : 0;
   const riskTheme = getRiskTheme(clampedScore);
+  const overLimit = text.length > MAX_MESSAGE_CHARS;
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 selection:bg-emerald-500/30 selection:text-emerald-200">
+    <div className="min-h-screen overflow-x-hidden bg-slate-950 text-slate-100 selection:bg-emerald-500/30 selection:text-emerald-200">
       <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6 lg:px-8">
         {/* Header */}
         <header className="mb-8 flex flex-col gap-4 border-b border-slate-800/80 pb-6 sm:flex-row sm:items-center sm:justify-between">
@@ -207,13 +435,13 @@ export default function Home() {
           </div>
 
           <div className="inline-flex w-fit items-center gap-2 rounded-full border border-slate-800 bg-slate-900/90 px-3.5 py-1.5 text-xs font-medium text-slate-300">
-            <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
             <span>Powered by Adaption AI • Built with OxCode</span>
           </div>
         </header>
 
         {/* Input Card */}
-        <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 shadow-xl shadow-black/30 sm:p-6">
+        <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 shadow-xl shadow-black/30 sm:p-6">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
               Source Channel
@@ -247,9 +475,36 @@ export default function Home() {
             rows={6}
             value={text}
             onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                e.preventDefault();
+                if (!overLimit) void runAnalysis(text, channel);
+              }
+            }}
             placeholder="Paste the WhatsApp/Telegram message, LinkedIn DM, or internship offer letter here..."
             className="w-full resize-y rounded-xl border border-slate-800 bg-slate-950/90 p-4 text-sm leading-relaxed text-slate-100 placeholder:text-slate-500 focus:border-emerald-500/60 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
           />
+
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+            <span>Tip: Press Ctrl+Enter (or ⌘+Enter) to scan</span>
+            <div className="flex items-center gap-3">
+              <span className={overLimit ? "font-semibold text-rose-400" : ""}>
+                {text.length.toLocaleString()} /{" "}
+                {MAX_MESSAGE_CHARS.toLocaleString()} chars
+              </span>
+              {(text || analysis) && (
+                <button
+                  type="button"
+                  onClick={handleClearInput}
+                  disabled={loading}
+                  className="inline-flex items-center gap-1 text-slate-400 transition hover:text-slate-200 disabled:opacity-50"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>Clear</span>
+                </button>
+              )}
+            </div>
+          </div>
 
           {/* Demo Buttons & Scan CTA */}
           <div className="mt-4 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
@@ -260,9 +515,9 @@ export default function Home() {
                   type="button"
                   disabled={loading}
                   onClick={() => handleDemoClick(preset)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-800/70 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-800/70 px-3 py-1.5 text-left text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  <Zap className="h-3.5 w-3.5 text-amber-400" />
+                  <Zap className="h-3.5 w-3.5 shrink-0 text-amber-400" />
                   <span>{preset.label}</span>
                 </button>
               ))}
@@ -270,7 +525,7 @@ export default function Home() {
 
             <button
               type="button"
-              disabled={loading || !text.trim()}
+              disabled={loading || !text.trim() || overLimit}
               onClick={() => void runAnalysis(text, channel)}
               className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-slate-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
             >
@@ -289,13 +544,69 @@ export default function Home() {
           </div>
         </section>
 
+        {/* Recent Scans (Client-side only) */}
+        {history.length > 0 && (
+          <section className="mt-5 rounded-2xl border border-slate-800/80 bg-slate-900/40 p-4">
+            <div className="mb-2.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                <Clock className="h-3.5 w-3.5 text-slate-400" />
+                <span>Recent Local Scans</span>
+              </div>
+              <button
+                type="button"
+                onClick={clearStoredHistory}
+                className="inline-flex items-center gap-1 text-xs text-slate-500 transition hover:text-slate-300"
+              >
+                <Trash2 className="h-3 w-3" />
+                <span>Clear</span>
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {history.map((item) => {
+                const score = item.response.result.riskScore;
+                const badgeClass =
+                  score >= 70
+                    ? "border-rose-500/30 bg-rose-500/10 text-rose-300"
+                    : score >= 35
+                      ? "border-amber-500/30 bg-amber-500/10 text-amber-300"
+                      : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300";
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleRestoreScan(item)}
+                    className="inline-flex max-w-full items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-1.5 text-xs text-slate-300 transition hover:border-slate-700 hover:bg-slate-900"
+                  >
+                    <span
+                      className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${badgeClass}`}
+                    >
+                      {score}
+                    </span>
+                    <span className="truncate max-w-[200px] sm:max-w-[260px]">
+                      {item.snippet}
+                    </span>
+                    <span className="shrink-0 text-[10px] text-slate-500">
+                      {item.createdAt}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
         {/* Error Alert */}
         {error && (
           <div className="mt-6 flex items-start gap-3 rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 text-sm text-rose-200">
             <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-400" />
-            <div>
+            <div className="min-w-0">
               <p className="font-semibold text-rose-300">Scan Failed</p>
-              <p className="mt-0.5 text-rose-200/90">{error}</p>
+              <p className="mt-0.5 break-words text-rose-200/90">{error}</p>
+              {errorRef && (
+                <p className="mt-1 font-mono text-[11px] text-rose-300/70 break-all">
+                  Reference: {errorRef}
+                </p>
+              )}
             </div>
           </div>
         )}
@@ -308,7 +619,7 @@ export default function Home() {
               className={`rounded-2xl border p-5 sm:p-6 ${riskTheme.bannerBg}`}
             >
               <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-                <div className="space-y-1">
+                <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2.5">
                     <span
                       className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${riskTheme.badge}`}
@@ -316,27 +627,46 @@ export default function Home() {
                       <ShieldAlert className="h-3.5 w-3.5" />
                       {riskTheme.label}
                     </span>
-                    <h2 className="text-xl font-bold text-white">
+                    <h2 className="break-words text-xl font-bold text-white">
                       {analysis.result.verdict}
                     </h2>
                   </div>
-                  <p className="text-sm leading-relaxed text-slate-300">
+                  <p className="break-words text-sm leading-relaxed text-slate-300">
                     {analysis.result.summary}
                   </p>
                 </div>
 
-                <div className="shrink-0 text-left sm:text-right">
-                  <div className="text-xs font-medium uppercase tracking-wider text-slate-400">
-                    Risk Score
+                <div className="flex shrink-0 items-center justify-between gap-4 sm:block sm:text-right">
+                  <div>
+                    <div className="text-xs font-medium uppercase tracking-wider text-slate-400">
+                      Risk Score
+                    </div>
+                    <div
+                      className={`text-3xl font-extrabold tabular-nums ${riskTheme.scoreText}`}
+                    >
+                      {clampedScore}
+                      <span className="text-base font-medium text-slate-500">
+                        /100
+                      </span>
+                    </div>
                   </div>
-                  <div
-                    className={`text-3xl font-extrabold tabular-nums ${riskTheme.scoreText}`}
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyReport()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900/90 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 sm:mt-2"
                   >
-                    {clampedScore}
-                    <span className="text-base font-medium text-slate-500">
-                      /100
-                    </span>
-                  </div>
+                    {copiedReport ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                        <span className="text-emerald-300">Report Copied!</span>
+                      </>
+                    ) : (
+                      <>
+                        <FileText className="h-3.5 w-3.5" />
+                        <span>Copy Report</span>
+                      </>
+                    )}
+                  </button>
                 </div>
               </div>
 
@@ -348,6 +678,62 @@ export default function Home() {
                 />
               </div>
             </div>
+
+            {/* Extracted Identifiers & Payment Cues */}
+            {hasAnySignals(analysis.signals) && analysis.signals && (
+              <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
+                <h3 className="mb-3 text-sm font-semibold uppercase tracking-wider text-slate-400">
+                  Extracted Identifiers &amp; Cues
+                </h3>
+                <div className="flex flex-wrap gap-2">
+                  {analysis.signals.upiIds.map((upi) => (
+                    <span
+                      key={`upi-${upi}`}
+                      className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-xs text-rose-200 break-all"
+                    >
+                      <Wallet className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                      <span>UPI: {upi}</span>
+                    </span>
+                  ))}
+                  {analysis.signals.feeMentions.map((fee) => (
+                    <span
+                      key={`fee-${fee}`}
+                      className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-xs text-amber-200 break-words"
+                    >
+                      <IndianRupee className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                      <span>Amount: {fee}</span>
+                    </span>
+                  ))}
+                  {analysis.signals.telegramHandles.map((handle) => (
+                    <span
+                      key={`tg-${handle}`}
+                      className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-xs text-amber-200 break-all"
+                    >
+                      <AtSign className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                      <span>Telegram: {handle}</span>
+                    </span>
+                  ))}
+                  {analysis.signals.emails.map((email) => (
+                    <span
+                      key={`email-${email}`}
+                      className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950/80 px-2.5 py-1 text-xs text-slate-200 break-all"
+                    >
+                      <Mail className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                      <span>Email: {email}</span>
+                    </span>
+                  ))}
+                  {analysis.signals.urls.map((url) => (
+                    <span
+                      key={`url-${url}`}
+                      className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950/80 px-2.5 py-1 text-xs text-slate-300 break-all"
+                    >
+                      <Link2 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      <span>{url}</span>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Two-column Grid: Red Flags & Legitimacy Signals */}
             <div className="grid gap-6 md:grid-cols-2">
@@ -370,7 +756,7 @@ export default function Home() {
                           className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5"
                         >
                           <div className="flex items-start justify-between gap-2">
-                            <span className="text-sm font-semibold text-slate-100">
+                            <span className="break-words text-sm font-semibold text-slate-100">
                               {flag.title}
                             </span>
                             <span
@@ -383,7 +769,7 @@ export default function Home() {
                               {flag.severity}
                             </span>
                           </div>
-                          <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
+                          <p className="mt-1.5 break-words text-xs leading-relaxed text-slate-400">
                             {flag.detail}
                           </p>
                         </li>
@@ -414,7 +800,7 @@ export default function Home() {
                         className="flex items-start gap-2.5 rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-3 text-sm text-slate-200"
                       >
                         <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-                        <span>{signal}</span>
+                        <span className="break-words">{signal}</span>
                       </li>
                     ))}
                   </ul>
@@ -451,11 +837,11 @@ export default function Home() {
                           {isChecked && <Check className="h-3 w-3 stroke-[3]" />}
                         </span>
                         <span
-                          className={
+                          className={`break-words ${
                             isChecked
                               ? "text-slate-500 line-through"
                               : "text-slate-200"
-                          }
+                          }`}
                         >
                           {step}
                         </span>
@@ -465,6 +851,47 @@ export default function Home() {
                 })}
               </ul>
             </div>
+
+            {/* Official India Scam Reporting Resources (shown for medium/high risk) */}
+            {clampedScore >= 50 && (
+              <div className="rounded-2xl border border-rose-500/30 bg-rose-500/5 p-5">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex items-start gap-2.5">
+                    <PhoneCall className="mt-0.5 h-5 w-5 shrink-0 text-rose-400" />
+                    <div>
+                      <h3 className="text-sm font-semibold text-white">
+                        Report This Scam in India
+                      </h3>
+                      <p className="mt-0.5 text-xs text-slate-400">
+                        Already paid money or shared Aadhaar/PAN? Call{" "}
+                        <strong className="text-rose-300">1930</strong>{" "}
+                        immediately and report on official portals:
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <a
+                      href="https://cybercrime.gov.in"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 text-xs font-medium text-rose-200 transition hover:bg-rose-500/25"
+                    >
+                      <span>cybercrime.gov.in</span>
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                    <a
+                      href="https://sancharsaathi.gov.in/sfc/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-600"
+                    >
+                      <span>Chakshu (Sanchar Saathi)</span>
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* HR Verification Email Card */}
             <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
@@ -481,7 +908,7 @@ export default function Home() {
                   onClick={() => void handleCopyEmail()}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-700"
                 >
-                  {copied ? (
+                  {copiedEmail ? (
                     <>
                       <Check className="h-3.5 w-3.5 text-emerald-400" />
                       <span className="text-emerald-300">Copied!</span>
@@ -495,7 +922,7 @@ export default function Home() {
                 </button>
               </div>
 
-              <pre className="whitespace-pre-wrap rounded-xl border border-slate-800 bg-slate-950/90 p-4 font-sans text-sm leading-relaxed text-slate-300">
+              <pre className="whitespace-pre-wrap break-words rounded-xl border border-slate-800 bg-slate-950/90 p-4 font-sans text-sm leading-relaxed text-slate-300">
                 {analysis.result.verificationEmail}
               </pre>
             </div>
