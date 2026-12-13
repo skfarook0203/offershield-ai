@@ -25,7 +25,9 @@ OfferShield AI is a scam-detection web app built for Indian students, fresh grad
   - `greenFlags` (verifiable legitimacy signals)
   - `nextSteps` (actionable safety checklist)
   - `verificationEmail` (a ready-to-copy email template to verify the offer with official HR)
-- Deterministic artifact extraction (`lib/signals.ts`) flags UPI IDs, email addresses, Telegram handles, URLs, and fee amounts directly in the UI alongside a copyable safety report, local scan history, and official India cybercrime reporting links (`1930` / `cybercrime.gov.in`).
+- Deterministic artifact extraction (`lib/signals.ts`) flags UPI IDs, email addresses, Telegram handles, WhatsApp groups, Google Forms, URLs, and fee amounts directly in the UI alongside a copyable safety report, local scan history, and official India cybercrime reporting links (`1930` / `cybercrime.gov.in`).
+- **Background Web Intelligence Agent (`lib/server/web-intel.ts`)** verifies corporate domain DNS MX records and searches public web/Reddit feedback for scam complaints or corroborating reviews.
+- **Observation-Based Learning Agent (`lib/server/observation-store.ts` + `/api/feedback`)** recalls historical scan averages and tactic signatures from past queries and learns from interactive user feedback (`Accurate`, `Report Scam`, `Confirm Legitimate`).
 - The UI displays live end-to-end inference latency (`Analyzed via Adaption in [latencyMs]ms`).
 
 ### OxCode (`oxcode-ai`)

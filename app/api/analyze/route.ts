@@ -1,7 +1,12 @@
 import { logEvent } from "../../../lib/server/log.ts";
 import { normalizeAnalysisResult } from "../../../lib/server/normalize.ts";
+import {
+  observeScan,
+  recallObservations,
+} from "../../../lib/server/observation-store.ts";
 import { getRateLimitConfig, rateLimit } from "../../../lib/server/rate-limit.ts";
 import { redactError } from "../../../lib/server/redact.ts";
+import { gatherWebIntelligence } from "../../../lib/server/web-intel.ts";
 import { extractSignals } from "../../../lib/signals.ts";
 
 interface AnalyzeRequestBody {
@@ -211,6 +216,20 @@ export async function POST(request: Request) {
   }
 
   const signals = extractSignals(text);
+  const webIntel = await gatherWebIntelligence(text, signals);
+  const learningContext = recallObservations(
+    webIntel.queryTarget,
+    webIntel.domainChecked,
+    signals.scamTactics
+  );
+
+  const webEvidenceLines = [
+    `Web Intel Summary: ${webIntel.publicFeedbackSummary}`,
+    ...webIntel.findings
+      .slice(0, 4)
+      .map((f) => `- [${f.source.toUpperCase()} / ${f.sentiment}] ${f.title}: ${f.snippet}`),
+  ].join("\n");
+
   const precomputedCues = [
     signals.upiIds.length ? `UPI IDs: ${signals.upiIds.join(", ")}` : "",
     signals.feeMentions.length ? `Fee/Amount Cues: ${signals.feeMentions.join(", ")}` : "",
@@ -219,6 +238,8 @@ export async function POST(request: Request) {
     signals.formLinks.length ? `Form Links: ${signals.formLinks.join(", ")}` : "",
     signals.emails.length ? `Emails: ${signals.emails.join(", ")}` : "",
     signals.scamTactics.length ? `Detected Tactics: ${signals.scamTactics.join("; ")}` : "",
+    `Observation Learning Memory: ${learningContext.summary}`,
+    webEvidenceLines,
   ]
     .filter(Boolean)
     .join("\n");
@@ -314,15 +335,29 @@ export async function POST(request: Request) {
     const result = normalizeAnalysisResult(parsed);
     const latencyMs = Date.now() - startedAt;
 
+    observeScan({
+      queryTarget: webIntel.queryTarget,
+      domain: webIntel.domainChecked,
+      tactics: signals.scamTactics,
+      riskScore: result.riskScore,
+      webWarningCount: webIntel.findings.filter((f) => f.sentiment === "warning")
+        .length,
+    });
+
     logEvent("info", "analyze.success", {
       requestId,
       latencyMs,
       riskScore: result.riskScore,
       redFlagCount: result.redFlags.length,
       messageChars: text.length,
+      webFindings: webIntel.findings.length,
     });
 
-    return jsonResponse({ result, signals, latencyMs }, 200, requestId);
+    return jsonResponse(
+      { result, signals, webIntel, learningContext, latencyMs },
+      200,
+      requestId
+    );
   } catch (error) {
     const timedOut =
       error instanceof Error &&

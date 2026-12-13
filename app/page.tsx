@@ -4,6 +4,7 @@ import { useState, useSyncExternalStore } from "react";
 import {
   AlertTriangle,
   AtSign,
+  Brain,
   Check,
   CheckCircle2,
   Clock,
@@ -11,6 +12,7 @@ import {
   ExternalLink,
   FileText,
   FileWarning,
+  Globe,
   IndianRupee,
   Link2,
   Loader2,
@@ -20,11 +22,15 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  ThumbsDown,
+  ThumbsUp,
   Trash2,
   Wallet,
   Zap,
 } from "lucide-react";
 import type { ExtractedSignals } from "../lib/signals";
+import type { LearningContext } from "../lib/server/observation-store";
+import type { WebIntelReport } from "../lib/server/web-intel";
 
 type Channel = "WhatsApp / Telegram" | "LinkedIn DM" | "Email Offer";
 
@@ -47,6 +53,8 @@ interface AnalysisResult {
 interface AnalyzeResponse {
   result: AnalysisResult;
   signals?: ExtractedSignals;
+  webIntel?: WebIntelReport;
+  learningContext?: LearningContext;
   latencyMs: number;
 }
 
@@ -297,6 +305,8 @@ export default function Home() {
   const [checkedSteps, setCheckedSteps] = useState<Record<number, boolean>>({});
   const [copiedEmail, setCopiedEmail] = useState(false);
   const [copiedReport, setCopiedReport] = useState(false);
+  const [feedbackSent, setFeedbackSent] = useState<string | null>(null);
+  const [feedbackLoading, setFeedbackLoading] = useState(false);
   const history = useSyncExternalStore(
     subscribeHistory,
     getHistorySnapshot,
@@ -311,6 +321,7 @@ export default function Home() {
     setErrorRef(null);
     setCopiedEmail(false);
     setCopiedReport(false);
+    setFeedbackSent(null);
     setCheckedSteps({});
 
     try {
@@ -367,6 +378,7 @@ export default function Home() {
     setCheckedSteps({});
     setCopiedEmail(false);
     setCopiedReport(false);
+    setFeedbackSent(null);
   }
 
   function handleRestoreScan(item: ScanHistoryItem) {
@@ -377,7 +389,38 @@ export default function Home() {
     setCheckedSteps({});
     setCopiedEmail(false);
     setCopiedReport(false);
+    setFeedbackSent(null);
     setAnalysis(item.response);
+  }
+
+  async function handleSubmitFeedback(label: "scam" | "legitimate" | "accurate") {
+    if (!analysis?.learningContext || feedbackLoading) return;
+    setFeedbackLoading(true);
+    try {
+      const response = await fetch("/api/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          matchedKey: analysis.learningContext.matchedKey,
+          label,
+          riskScore: analysis.result.riskScore,
+        }),
+      });
+      if (!response.ok) return;
+      const data = (await response.json()) as {
+        learningContext?: LearningContext;
+      };
+      if (data.learningContext) {
+        setAnalysis((prev) =>
+          prev ? { ...prev, learningContext: data.learningContext } : prev
+        );
+        setFeedbackSent(label);
+      }
+    } catch {
+      // Non-fatal feedback error
+    } finally {
+      setFeedbackLoading(false);
+    }
   }
 
   async function handleCopyEmail() {
@@ -762,6 +805,191 @@ export default function Home() {
                     </span>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {/* Background Web Intelligence & Observation Learning Agents */}
+            {(analysis.webIntel || analysis.learningContext) && (
+              <div className="grid gap-6 md:grid-cols-2">
+                {/* Web Search & Public Feedback Agent */}
+                {analysis.webIntel && (
+                  <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Globe className="h-5 w-5 text-emerald-400" />
+                        <h3 className="text-base font-semibold text-white">
+                          Public Web &amp; Feedback Intel
+                        </h3>
+                      </div>
+                      {analysis.webIntel.domainHasMx !== null && (
+                        <span
+                          className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                            analysis.webIntel.domainHasMx
+                              ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                              : "border-rose-500/40 bg-rose-500/10 text-rose-300"
+                          }`}
+                        >
+                          {analysis.webIntel.domainHasMx
+                            ? "DNS MX Verified"
+                            : "No DNS MX"}
+                        </span>
+                      )}
+                    </div>
+
+                    <p className="mb-3 break-words text-xs leading-relaxed text-slate-300">
+                      {analysis.webIntel.publicFeedbackSummary}
+                    </p>
+
+                    {analysis.webIntel.findings.length > 0 ? (
+                      <ul className="space-y-2">
+                        {analysis.webIntel.findings.map((finding, idx) => {
+                          const sentimentBorder =
+                            finding.sentiment === "warning"
+                              ? "border-rose-500/30 bg-rose-500/5"
+                              : finding.sentiment === "positive"
+                                ? "border-emerald-500/30 bg-emerald-500/5"
+                                : "border-slate-800 bg-slate-950/60";
+                          return (
+                            <li
+                              key={`${finding.url}-${idx}`}
+                              className={`rounded-xl border p-3 text-xs ${sentimentBorder}`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <span className="break-words font-semibold text-slate-200">
+                                  {finding.title}
+                                </span>
+                                <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase text-slate-400">
+                                  {finding.source}
+                                </span>
+                              </div>
+                              <p className="mt-1 break-words text-slate-400">
+                                {finding.snippet}
+                              </p>
+                              {finding.url.startsWith("https://") && (
+                                <a
+                                  href={finding.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="mt-1.5 inline-flex items-center gap-1 text-[11px] text-emerald-400 hover:underline"
+                                >
+                                  <span>View public source</span>
+                                  <ExternalLink className="h-3 w-3" />
+                                </a>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    ) : (
+                      <p className="rounded-xl border border-slate-800/80 bg-slate-950/50 p-3 text-xs text-slate-400">
+                        No external scam threads returned for this target; rely on the domain &amp; red-flag checks.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {/* Observation-Based Learning Agent */}
+                {analysis.learningContext && (
+                  <div className="flex flex-col justify-between rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
+                    <div>
+                      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Brain className="h-5 w-5 text-amber-400" />
+                          <h3 className="text-base font-semibold text-white">
+                            Observation Learning Agent
+                          </h3>
+                        </div>
+                        <span className="rounded-full border border-slate-700 bg-slate-950 px-2.5 py-0.5 text-[11px] text-slate-300">
+                          {analysis.learningContext.totalCorpusPatterns} learned patterns
+                        </span>
+                      </div>
+
+                      <p className="mb-3 break-words text-xs leading-relaxed text-slate-300">
+                        {analysis.learningContext.summary}
+                      </p>
+
+                      <div className="grid grid-cols-2 gap-2.5 text-xs">
+                        <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+                          <div className="text-[11px] text-slate-400">
+                            Historical Scans
+                          </div>
+                          <div className="mt-0.5 text-lg font-bold text-white tabular-nums">
+                            {analysis.learningContext.historicalScans}
+                          </div>
+                        </div>
+                        <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+                          <div className="text-[11px] text-slate-400">
+                            Tactic Matches
+                          </div>
+                          <div className="mt-0.5 text-lg font-bold text-white tabular-nums">
+                            {analysis.learningContext.matchingTacticMatches}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="mt-4 border-t border-slate-800/80 pt-3">
+                      <p className="mb-2 text-xs font-medium text-slate-400">
+                        Teach the Learning Agent — was this assessment accurate?
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={feedbackLoading}
+                          onClick={() => void handleSubmitFeedback("accurate")}
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                            feedbackSent === "accurate"
+                              ? "border-emerald-500/50 bg-emerald-500/20 text-emerald-300"
+                              : "border-slate-700 bg-slate-800 text-slate-200 hover:border-slate-600"
+                          }`}
+                        >
+                          <ThumbsUp className="h-3.5 w-3.5" />
+                          <span>
+                            {feedbackSent === "accurate"
+                              ? "Learned!"
+                              : "Accurate"}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={feedbackLoading}
+                          onClick={() => void handleSubmitFeedback("scam")}
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                            feedbackSent === "scam"
+                              ? "border-rose-500/50 bg-rose-500/20 text-rose-300"
+                              : "border-slate-700 bg-slate-800 text-slate-200 hover:border-rose-500/40"
+                          }`}
+                        >
+                          <ThumbsDown className="h-3.5 w-3.5 text-rose-400" />
+                          <span>
+                            {feedbackSent === "scam"
+                              ? "Marked Scam!"
+                              : "Report Scam"}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={feedbackLoading}
+                          onClick={() =>
+                            void handleSubmitFeedback("legitimate")
+                          }
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                            feedbackSent === "legitimate"
+                              ? "border-emerald-500/50 bg-emerald-500/20 text-emerald-300"
+                              : "border-slate-700 bg-slate-800 text-slate-200 hover:border-emerald-500/40"
+                          }`}
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                          <span>
+                            {feedbackSent === "legitimate"
+                              ? "Marked Legit!"
+                              : "Confirm Legitimate"}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

@@ -53,9 +53,12 @@ function detectScamTactics(text: string, hasWhatsApp: boolean, hasUpi: boolean):
 
   if (
     hasUpi ||
-    /(?:registration|security|portal|certificate|enrollment)\s+fee|all\s+for\s+just\s+(?:rs\.?|₹)|paid\s+training\s+and\s+internship/i.test(
+    (/(?:registration|security|portal|certificate|enrollment)\s+fee|all\s+for\s+just\s+(?:rs\.?|₹)|paid\s+training\s+and\s+internship/i.test(
       text
-    )
+    ) &&
+      !/\b(?:no|zero|without|never\s+charge\w*\s+any)\s+(?:registration|security|portal|certificate|enrollment|hidden)?\s*fee\b/i.test(
+        text
+      ))
   ) {
     tactics.push("Upfront fee or paid-training internship trap");
   }
