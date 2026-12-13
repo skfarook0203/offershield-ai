@@ -279,8 +279,11 @@ function hasAnySignals(signals?: ExtractedSignals): boolean {
     signals.upiIds.length > 0 ||
     signals.emails.length > 0 ||
     signals.telegramHandles.length > 0 ||
+    (signals.whatsappGroups?.length ?? 0) > 0 ||
+    (signals.formLinks?.length ?? 0) > 0 ||
     signals.urls.length > 0 ||
-    signals.feeMentions.length > 0
+    signals.feeMentions.length > 0 ||
+    (signals.scamTactics?.length ?? 0) > 0
   );
 }
 
@@ -686,6 +689,15 @@ export default function Home() {
                   Extracted Identifiers &amp; Cues
                 </h3>
                 <div className="flex flex-wrap gap-2">
+                  {analysis.signals.scamTactics?.map((tactic) => (
+                    <span
+                      key={`tactic-${tactic}`}
+                      className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-xs font-medium text-rose-200 break-words"
+                    >
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                      <span>{tactic}</span>
+                    </span>
+                  ))}
                   {analysis.signals.upiIds.map((upi) => (
                     <span
                       key={`upi-${upi}`}
@@ -693,6 +705,24 @@ export default function Home() {
                     >
                       <Wallet className="h-3.5 w-3.5 shrink-0 text-rose-400" />
                       <span>UPI: {upi}</span>
+                    </span>
+                  ))}
+                  {analysis.signals.whatsappGroups?.map((wa) => (
+                    <span
+                      key={`wa-${wa}`}
+                      className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-xs text-amber-200 break-all"
+                    >
+                      <Link2 className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                      <span>WhatsApp Group: {wa}</span>
+                    </span>
+                  ))}
+                  {analysis.signals.formLinks?.map((formUrl) => (
+                    <span
+                      key={`form-${formUrl}`}
+                      className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-xs text-amber-200 break-all"
+                    >
+                      <Link2 className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                      <span>Form: {formUrl}</span>
                     </span>
                   ))}
                   {analysis.signals.feeMentions.map((fee) => (
