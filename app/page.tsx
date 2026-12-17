@@ -3,12 +3,14 @@
 import { useState, useSyncExternalStore } from "react";
 import {
   AlertTriangle,
+  ArrowLeftRight,
   AtSign,
   Brain,
   Check,
   CheckCircle2,
   Clock,
   Copy,
+  Download,
   ExternalLink,
   FileText,
   FileWarning,
@@ -17,8 +19,10 @@ import {
   Link2,
   Loader2,
   Mail,
+  Phone,
   PhoneCall,
   RotateCcw,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -29,7 +33,10 @@ import {
   Zap,
 } from "lucide-react";
 import type { ExtractedSignals } from "../lib/signals";
-import type { LearningContext } from "../lib/server/observation-store";
+import type {
+  FeedbackLabel,
+  LearningContext,
+} from "../lib/server/observation-store";
 import type { WebIntelReport } from "../lib/server/web-intel";
 
 type Channel = "WhatsApp / Telegram" | "LinkedIn DM" | "Email Offer";
@@ -64,6 +71,7 @@ interface ScanHistoryItem {
   channel: Channel;
   snippet: string;
   fullText: string;
+  feedbackLabel?: FeedbackLabel;
   response: AnalyzeResponse;
 }
 
@@ -146,6 +154,29 @@ function buildHistoryItem(
   };
 }
 
+function updateHistoryFeedback(matchedKey: string, label: FeedbackLabel) {
+  if (typeof window === "undefined") return;
+  const current = getHistorySnapshot();
+  let changed = false;
+  const next = current.map((item) => {
+    if (item.response.learningContext?.matchedKey === matchedKey) {
+      changed = true;
+      return { ...item, feedbackLabel: label };
+    }
+    return item;
+  });
+  if (!changed) return;
+  try {
+    const serialized = JSON.stringify(next);
+    window.localStorage.setItem(HISTORY_STORAGE_KEY, serialized);
+    cachedHistoryRaw = serialized;
+    cachedHistoryParsed = next;
+    notifyHistoryChange();
+  } catch {
+    // Ignore storage quota issues.
+  }
+}
+
 function saveHistoryEntry(entry: ScanHistoryItem) {
   const current = getHistorySnapshot();
   const next = [
@@ -212,6 +243,16 @@ We would like to invite you for a 45-minute technical interview with our Staff E
 Best regards,
 Ananya Sharma
 University Recruiting, Razorpay`,
+  },
+  {
+    id: "demo-4",
+    label: "Demo 4: Brand Spoof & KYC Trap",
+    channel: "WhatsApp / Telegram",
+    text: `Dear Candidate,
+
+Congratulations! You are shortlisted for the Infosys Springboard Cloud Internship (Remote, Stipend ₹22,000/month).
+
+Only 4 slots left! To unlock your onboarding portal and ISO certificate, pay a refundable verification charge of ₹799 via UPI to hr.infosys.desk@ybl or fill https://bit.ly/infosys-onboard-kyc and send your Aadhaar + PAN photo on WhatsApp (+91 9876543210) before 6 PM today.`,
   },
 ];
 
@@ -289,6 +330,9 @@ function hasAnySignals(signals?: ExtractedSignals): boolean {
     signals.telegramHandles.length > 0 ||
     (signals.whatsappGroups?.length ?? 0) > 0 ||
     (signals.formLinks?.length ?? 0) > 0 ||
+    (signals.shortLinks?.length ?? 0) > 0 ||
+    (signals.phoneNumbers?.length ?? 0) > 0 ||
+    (signals.spoofedBrands?.length ?? 0) > 0 ||
     signals.urls.length > 0 ||
     signals.feeMentions.length > 0 ||
     (signals.scamTactics?.length ?? 0) > 0
@@ -307,6 +351,8 @@ export default function Home() {
   const [copiedReport, setCopiedReport] = useState(false);
   const [feedbackSent, setFeedbackSent] = useState<string | null>(null);
   const [feedbackLoading, setFeedbackLoading] = useState(false);
+  const [compareMode, setCompareMode] = useState(false);
+  const [compareIds, setCompareIds] = useState<string[]>([]);
   const history = useSyncExternalStore(
     subscribeHistory,
     getHistorySnapshot,
@@ -324,11 +370,24 @@ export default function Home() {
     setFeedbackSent(null);
     setCheckedSteps({});
 
+    const priorObservations = getHistorySnapshot()
+      .filter((item) => item.response.learningContext?.matchedKey)
+      .slice(0, 10)
+      .map((item) => ({
+        matchedKey: item.response.learningContext!.matchedKey,
+        riskScore: item.response.result.riskScore,
+        ...(item.feedbackLabel ? { feedbackLabel: item.feedbackLabel } : {}),
+      }));
+
     try {
       const response = await fetch("/api/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: targetText, channel: targetChannel }),
+        body: JSON.stringify({
+          text: targetText,
+          channel: targetChannel,
+          priorObservations,
+        }),
       });
 
       // A proxy or platform error page may not be JSON: never render raw HTML.
@@ -411,6 +470,7 @@ export default function Home() {
         learningContext?: LearningContext;
       };
       if (data.learningContext) {
+        updateHistoryFeedback(analysis.learningContext.matchedKey, label);
         setAnalysis((prev) =>
           prev ? { ...prev, learningContext: data.learningContext } : prev
         );
@@ -448,6 +508,28 @@ export default function Home() {
     } catch {
       setCopiedReport(false);
     }
+  }
+
+  function handleDownloadReport() {
+    if (!analysis) return;
+    const content = formatSafetyReport(analysis, channel);
+    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `offershield-report-${Math.round(analysis.result.riskScore)}.txt`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  }
+
+  function toggleCompareSelection(id: string) {
+    setCompareIds((prev) => {
+      if (prev.includes(id)) return prev.filter((x) => x !== id);
+      if (prev.length >= 2) return [prev[1], id];
+      return [...prev, id];
+    });
   }
 
   function toggleStep(index: number) {
@@ -593,23 +675,58 @@ export default function Home() {
         {/* Recent Scans (Client-side only) */}
         {history.length > 0 && (
           <section className="mt-5 rounded-2xl border border-slate-800/80 bg-slate-900/40 p-4">
-            <div className="mb-2.5 flex items-center justify-between gap-2">
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
                 <Clock className="h-3.5 w-3.5 text-slate-400" />
                 <span>Recent Local Scans</span>
               </div>
-              <button
-                type="button"
-                onClick={clearStoredHistory}
-                className="inline-flex items-center gap-1 text-xs text-slate-500 transition hover:text-slate-300"
-              >
-                <Trash2 className="h-3 w-3" />
-                <span>Clear</span>
-              </button>
+              <div className="flex items-center gap-3">
+                {history.length >= 2 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCompareMode((prev) => {
+                        const next = !prev;
+                        if (next && compareIds.length === 0) {
+                          setCompareIds(history.slice(0, 2).map((h) => h.id));
+                        }
+                        return next;
+                      });
+                    }}
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium transition ${
+                      compareMode
+                        ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
+                        : "border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-600"
+                    }`}
+                  >
+                    <ArrowLeftRight className="h-3 w-3" />
+                    <span>{compareMode ? "Close Compare" : "Compare Offers"}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearStoredHistory();
+                    setCompareMode(false);
+                    setCompareIds([]);
+                  }}
+                  className="inline-flex items-center gap-1 text-xs text-slate-500 transition hover:text-slate-300"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  <span>Clear</span>
+                </button>
+              </div>
             </div>
+            {compareMode && (
+              <p className="mb-2 text-[11px] text-slate-400">
+                Select any 2 scanned offers below to compare risk scores, red flags, and safety signals side-by-side.
+              </p>
+            )}
             <div className="flex flex-wrap gap-2">
               {history.map((item) => {
                 const score = item.response.result.riskScore;
+                const selectedForCompare =
+                  compareMode && compareIds.includes(item.id);
                 const badgeClass =
                   score >= 70
                     ? "border-rose-500/30 bg-rose-500/10 text-rose-300"
@@ -620,8 +737,16 @@ export default function Home() {
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => handleRestoreScan(item)}
-                    className="inline-flex max-w-full items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-1.5 text-xs text-slate-300 transition hover:border-slate-700 hover:bg-slate-900"
+                    onClick={() =>
+                      compareMode
+                        ? toggleCompareSelection(item.id)
+                        : handleRestoreScan(item)
+                    }
+                    className={`inline-flex max-w-full items-center gap-2 rounded-lg border px-3 py-1.5 text-xs transition ${
+                      selectedForCompare
+                        ? "border-emerald-500 bg-emerald-500/10 text-white"
+                        : "border-slate-800 bg-slate-950/70 text-slate-300 hover:border-slate-700 hover:bg-slate-900"
+                    }`}
                   >
                     <span
                       className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${badgeClass}`}
@@ -638,6 +763,71 @@ export default function Home() {
                 );
               })}
             </div>
+
+            {compareMode && compareIds.length === 2 && (() => {
+              const first = history.find((h) => h.id === compareIds[0]);
+              const second = history.find((h) => h.id === compareIds[1]);
+              if (!first || !second) return null;
+              const safer =
+                first.response.result.riskScore <=
+                second.response.result.riskScore
+                  ? first
+                  : second;
+              return (
+                <div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/80 p-4">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
+                      Side-by-Side Offer Comparison
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      Lower risk score:{" "}
+                      <strong className="text-emerald-300">
+                        {safer.response.result.verdict} (
+                        {safer.response.result.riskScore}/100)
+                      </strong>
+                    </span>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {[first, second].map((entry) => {
+                      const theme = getRiskTheme(
+                        entry.response.result.riskScore
+                      );
+                      return (
+                        <div
+                          key={`cmp-${entry.id}`}
+                          className="rounded-xl border border-slate-800 bg-slate-900/70 p-3 text-xs"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate font-semibold text-white">
+                              {entry.response.result.verdict}
+                            </span>
+                            <span
+                              className={`shrink-0 font-bold tabular-nums ${theme.scoreText}`}
+                            >
+                              {entry.response.result.riskScore}/100
+                            </span>
+                          </div>
+                          <p className="mt-1 line-clamp-2 text-[11px] text-slate-400">
+                            {entry.snippet}
+                          </p>
+                          <div className="mt-2.5 flex flex-wrap gap-2 text-[11px]">
+                            <span className="rounded bg-rose-500/10 px-2 py-0.5 text-rose-300">
+                              {entry.response.result.redFlags.length} Red Flags
+                            </span>
+                            <span className="rounded bg-emerald-500/10 px-2 py-0.5 text-emerald-300">
+                              {entry.response.result.greenFlags.length} Green Signals
+                            </span>
+                            <span className="rounded bg-slate-800 px-2 py-0.5 text-slate-300">
+                              {entry.channel}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
           </section>
         )}
 
@@ -696,23 +886,33 @@ export default function Home() {
                       </span>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyReport()}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900/90 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 sm:mt-2"
-                  >
-                    {copiedReport ? (
-                      <>
-                        <Check className="h-3.5 w-3.5 text-emerald-400" />
-                        <span className="text-emerald-300">Report Copied!</span>
-                      </>
-                    ) : (
-                      <>
-                        <FileText className="h-3.5 w-3.5" />
-                        <span>Copy Report</span>
-                      </>
-                    )}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 sm:mt-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyReport()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900/90 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800"
+                    >
+                      {copiedReport ? (
+                        <>
+                          <Check className="h-3.5 w-3.5 text-emerald-400" />
+                          <span className="text-emerald-300">Report Copied!</span>
+                        </>
+                      ) : (
+                        <>
+                          <FileText className="h-3.5 w-3.5" />
+                          <span>Copy Report</span>
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadReport}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900/90 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-emerald-500/50 hover:bg-slate-800"
+                    >
+                      <Download className="h-3.5 w-3.5 text-emerald-400" />
+                      <span>Download .txt</span>
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -739,6 +939,33 @@ export default function Home() {
                     >
                       <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
                       <span>{tactic}</span>
+                    </span>
+                  ))}
+                  {analysis.signals.spoofedBrands?.map((spoof) => (
+                    <span
+                      key={`spoof-${spoof}`}
+                      className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-xs font-medium text-rose-200 break-words"
+                    >
+                      <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                      <span>Domain Mismatch: {spoof}</span>
+                    </span>
+                  ))}
+                  {analysis.signals.shortLinks?.map((shortUrl) => (
+                    <span
+                      key={`short-${shortUrl}`}
+                      className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs text-amber-200 break-all"
+                    >
+                      <Link2 className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                      <span>Shortened URL: {shortUrl}</span>
+                    </span>
+                  ))}
+                  {analysis.signals.phoneNumbers?.map((phone) => (
+                    <span
+                      key={`phone-${phone}`}
+                      className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-xs text-amber-200 break-all"
+                    >
+                      <Phone className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                      <span>Phone: {phone}</span>
                     </span>
                   ))}
                   {analysis.signals.upiIds.map((upi) => (
@@ -884,6 +1111,44 @@ export default function Home() {
                       <p className="rounded-xl border border-slate-800/80 bg-slate-950/50 p-3 text-xs text-slate-400">
                         No external scam threads returned for this target; rely on the domain &amp; red-flag checks.
                       </p>
+                    )}
+
+                    {analysis.webIntel.verificationLinks && (
+                      <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-800/80 pt-3">
+                        <span className="flex items-center gap-1 text-[11px] font-medium text-slate-400">
+                          <Search className="h-3 w-3 text-emerald-400" />
+                          Verify manually:
+                        </span>
+                        <a
+                          href={analysis.webIntel.verificationLinks.redditSearchUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950/80 px-2 py-1 text-[11px] text-slate-200 transition hover:border-emerald-500/40 hover:text-emerald-300"
+                        >
+                          <span>Reddit Threads</span>
+                          <ExternalLink className="h-2.5 w-2.5" />
+                        </a>
+                        <a
+                          href={analysis.webIntel.verificationLinks.googleScamSearchUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950/80 px-2 py-1 text-[11px] text-slate-200 transition hover:border-emerald-500/40 hover:text-emerald-300"
+                        >
+                          <span>Google Scam Check</span>
+                          <ExternalLink className="h-2.5 w-2.5" />
+                        </a>
+                        {analysis.webIntel.verificationLinks.officialDomainUrl && (
+                          <a
+                            href={analysis.webIntel.verificationLinks.officialDomainUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950/80 px-2 py-1 text-[11px] text-slate-200 transition hover:border-emerald-500/40 hover:text-emerald-300"
+                          >
+                            <span>Domain Site</span>
+                            <ExternalLink className="h-2.5 w-2.5" />
+                          </a>
+                        )}
+                      </div>
                     )}
                   </div>
                 )}

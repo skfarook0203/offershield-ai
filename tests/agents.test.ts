@@ -56,3 +56,13 @@ test("observation learning store recalls seeded intelligence and learns from sca
   });
   assert.equal(afterFeedback.scamFeedbackCount, 1);
 });
+
+test("observation learning store merges client observation hints across cold starts", () => {
+  resetObservationStore();
+  const recalled = recallObservations("freshbrand.in", "freshbrand.in", [], [
+    { matchedKey: "freshbrand.in", riskScore: 84, feedbackLabel: "scam" },
+  ]);
+  assert.equal(recalled.historicalScans, 1);
+  assert.equal(recalled.learnedAvgRisk, 84);
+  assert.equal(recalled.scamFeedbackCount, 1);
+});

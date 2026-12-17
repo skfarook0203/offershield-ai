@@ -10,11 +10,18 @@ export interface WebIntelFinding {
   sentiment: "warning" | "positive" | "neutral";
 }
 
+export interface VerificationLinks {
+  redditSearchUrl: string;
+  googleScamSearchUrl: string;
+  officialDomainUrl: string | null;
+}
+
 export interface WebIntelReport {
   queryTarget: string;
   domainChecked: string | null;
   domainHasMx: boolean | null;
   findings: WebIntelFinding[];
+  verificationLinks: VerificationLinks;
   publicFeedbackSummary: string;
   searchedAt: string;
 }
@@ -249,6 +256,11 @@ export async function gatherWebIntelligence(
 ): Promise<WebIntelReport> {
   const { entity, domain } = extractSearchTarget(text, signals);
   const queryTarget = domain || entity || "Indian internship offer";
+  const verificationLinks: VerificationLinks = {
+    redditSearchUrl: `https://www.reddit.com/search/?q=${encodeURIComponent(`${queryTarget} internship scam`)}`,
+    googleScamSearchUrl: `https://www.google.com/search?q=${encodeURIComponent(`"${queryTarget}" internship scam OR legit`)}`,
+    officialDomainUrl: domain ? `https://${domain}` : null,
+  };
 
   // Skip external network calls during unit tests
   if (
@@ -261,6 +273,7 @@ export async function gatherWebIntelligence(
       domainChecked: domain,
       domainHasMx: null,
       findings: [],
+      verificationLinks,
       publicFeedbackSummary:
         !entity && !domain
           ? "No specific company name or domain detected to query on the public web."
@@ -270,10 +283,16 @@ export async function gatherWebIntelligence(
   }
 
   const searchTerm = entity || domain || "";
-  const [domainHasMx, redditFindings, ddgFindings] = await Promise.all([
-    checkDomainMx(domain),
-    searchRedditPublicFeedback(searchTerm),
-    searchDuckDuckGoInstant(searchTerm),
+  // Overall 2.8s budget so external web lookup never delays Adaption AI inference
+  const [domainHasMx, redditFindings, ddgFindings] = await Promise.race([
+    Promise.all([
+      checkDomainMx(domain),
+      searchRedditPublicFeedback(searchTerm),
+      searchDuckDuckGoInstant(searchTerm),
+    ]),
+    new Promise<[boolean | null, WebIntelFinding[], WebIntelFinding[]]>((resolve) =>
+      setTimeout(() => resolve([null, [], []]), 2800)
+    ),
   ]);
 
   const findings: WebIntelFinding[] = [];
@@ -312,6 +331,7 @@ export async function gatherWebIntelligence(
     domainChecked: domain,
     domainHasMx,
     findings,
+    verificationLinks,
     publicFeedbackSummary,
     searchedAt: new Date().toISOString(),
   };

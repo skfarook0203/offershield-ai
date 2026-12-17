@@ -39,3 +39,22 @@ Register here: https://forms.gle/ExampleForm123`;
     signals.scamTactics.includes("Unverified accreditation or MNC name-dropping")
   );
 });
+
+test("extractSignals detects spoofed brands, shortened URLs, phone numbers, and KYC traps", () => {
+  const spoofSample = `Urgent: Selected at TCS Digital Careers! Contact hr.tcs.onboarding@gmail.com or +91 98765 43210.
+Submit Aadhaar & PAN copy and pay fee via https://bit.ly/tcs-offer-pay`;
+
+  const signals = extractSignals(spoofSample);
+
+  assert.deepEqual(signals.shortLinks, ["https://bit.ly/tcs-offer-pay"]);
+  assert.deepEqual(signals.phoneNumbers, ["+91 98765 43210"]);
+  assert.ok(
+    signals.spoofedBrands.some((b) => b.includes("TCS")),
+    "must flag TCS claimed via free gmail"
+  );
+  assert.ok(signals.scamTactics.includes("Brand spoofing or domain mismatch"));
+  assert.ok(signals.scamTactics.includes("Shortened URL obfuscating destination"));
+  assert.ok(
+    signals.scamTactics.includes("Premature sensitive KYC / ID document request")
+  );
+});

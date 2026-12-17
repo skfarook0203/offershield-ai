@@ -22,14 +22,25 @@ OfferShield AI is a multi-agent scam-detection web app built for Indian students
 ## Multi-Agent Architecture (Adaption + Web Intel + Observation Learning)
 
 1. **Deterministic Signal Extractor (`lib/signals.ts`)**
-   - Extracts UPI IDs (`@ybl`, `@okicici`, `@paytm`, etc.), emails, Telegram handles, `chat.whatsapp.com` invites, `forms.gle` links, URLs, and INR fee mentions—with negation awareness so *"no registration fee"* is never falsely flagged.
-   - Detects real-world Indian internship funnel tactics (paid-training traps, artificial seat scarcity, generic mass-blast salutations, WhatsApp-group onboarding, conditional completion stipends, unverified AICTE/ISO/MNC name-dropping, and pseudo-government circulars).
+   - Extracts UPI IDs (`@ybl`, `@okicici`, `@paytm`, etc.), emails, Telegram handles, `chat.whatsapp.com` / `wa.me` invites, `forms.gle` links, shortened URLs (`bit.ly`, `tinyurl.com`, `cutt.ly`), Indian phone numbers, URLs, and INR fee mentions—with negation awareness so *"no registration fee"* is never falsely flagged.
+   - Detects brand domain spoofing (matching claimed companies like Razorpay, TCS, Infosys, Wipro, Google against sender/URL domains), premature Aadhaar/PAN KYC traps, paid-training pitches, artificial seat scarcity, generic salutations, and pseudo-government circulars.
 2. **Background Web Intelligence Agent (`lib/server/web-intel.ts`)**
-   - Resolves the claimed corporate domain (skipping free webmail and group hosts), verifies DNS `MX` records, and queries public Reddit & DuckDuckGo sources for scam complaints or corroborating reviews.
+   - Resolves the claimed corporate domain (skipping free webmail and group hosts), verifies DNS `MX` records under a hard `2.8s` latency budget so upstream AI calls never time out, and queries public Reddit & DuckDuckGo sources plus 1-click Reddit/Google/domain verification links.
 3. **Observation-Based Learning Agent (`lib/server/observation-store.ts` & `/api/feedback`)**
-   - Seeded with anonymized real-world Indian internship patterns and updated continuously from scan observations and explicit user feedback (**Accurate**, **Report Scam**, **Confirm Legitimate**).
-4. **Adaption AI Final Synthesizer (`app/api/analyze/route.ts`)**
+   - Seeded with anonymized real-world Indian internship patterns, persisted across serverless cold starts via anonymized `localStorage` observation hints (`priorObservations`), and refined by explicit user feedback (**Accurate**, **Report Scam**, **Confirm Legitimate**).
+4. **Side-by-Side Offer Comparison & Export (`app/page.tsx`)**
+   - Includes 4 instant demo presets (adding Brand Spoof & KYC Trap), **Compare Offers** mode to evaluate two scanned offers side-by-side, and 1-click **Download .txt** / **Copy Report** safety briefs.
+5. **Adaption AI Final Synthesizer (`app/api/analyze/route.ts`)**
    - Calls `${ADAPTION_BASE_URL}/responses` (`ADAPTION_MODEL=deepseek-v4-flash`) with all extracted signals, public web intel, and observation-learning memory to produce the calibrated `riskScore` (`80–100` High Risk, `40–70` Caution, `0–24` Low Risk), structured flags, safety steps, and HR verification email, plus live inference latency (`Analyzed via Adaption in [latencyMs]ms`).
+
+---
+
+## What Changed Since the Hack (Semi-Finals Refinement)
+
+- **Brand Spoof, Short-Link & KYC Trap Detection:** `lib/signals.ts` now cross-checks 15+ major Indian/tech employers against sender domains and flags shortened URLs (`bit.ly`, `tinyurl.com`), `+91` WhatsApp desk numbers, and premature Aadhaar/PAN KYC demands.
+- **Cold-Start Persistent Observation Memory:** Client scans forward anonymized `priorObservations` and user feedback labels (`scam` / `legitimate` / `accurate`) to `/api/analyze`, preserving learned memory across stateless serverless cold starts.
+- **Bounded Web Intel Latency + 1-Click Manual Checks:** `lib/server/web-intel.ts` enforces a `2.8s` timeout budget across DNS MX, Reddit, and DuckDuckGo lookups and exposes direct verification buttons in the UI.
+- **Side-by-Side Offer Comparison & Report Export:** Users can compare any two local scans side-by-side and download clean `.txt` safety reports.
 
 ---
 

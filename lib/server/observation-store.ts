@@ -16,6 +16,12 @@ export interface ObservationRecord {
   lastUpdated: string;
 }
 
+export interface ClientObservationHint {
+  matchedKey: string;
+  riskScore: number;
+  feedbackLabel?: FeedbackLabel;
+}
+
 export interface LearningContext {
   matchedKey: string;
   totalCorpusPatterns: number;
@@ -223,9 +229,30 @@ function findMatchingRecord(
 export function recallObservations(
   queryTarget: string,
   domain: string | null,
-  tactics: string[]
+  tactics: string[],
+  clientHints: ClientObservationHint[] = []
 ): LearningContext {
   const store = loadStore();
+
+  for (const hint of clientHints.slice(0, 10)) {
+    const key = normalizeKey(hint.matchedKey);
+    if (!key) continue;
+    const existing = store.get(key);
+    if (!existing) {
+      store.set(key, {
+        key,
+        domain: key.includes(".") ? key : null,
+        tactics: [],
+        scanCount: 1,
+        avgRiskScore: Math.max(0, Math.min(100, Math.round(hint.riskScore))),
+        webWarningCount: 0,
+        scamFeedbackCount: hint.feedbackLabel === "scam" ? 1 : 0,
+        legitFeedbackCount: hint.feedbackLabel === "legitimate" ? 1 : 0,
+        lastUpdated: new Date().toISOString(),
+      });
+    }
+  }
+
   const matched = findMatchingRecord(store, queryTarget, domain);
 
   let matchingTacticMatches = 0;
