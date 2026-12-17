@@ -72,6 +72,39 @@ const MAX_MESSAGE_CHARS = 20_000;
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_CHANNEL_CHARS = 40;
 const UPSTREAM_TIMEOUT_MS = 25_000;
+const PREFERRED_FALLBACK_MODELS = [
+  "qwen4-35b-a3b",
+  "glm-5.3-flash",
+  "deepseek-v4.1-flash-1017",
+];
+
+async function resolveLiveFallbackModel(
+  baseUrl: string,
+  apiKey: string,
+  failedModel: string,
+  timeoutMs: number
+): Promise<string | null> {
+  try {
+    const res = await fetch(`${baseUrl}/models`, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(Math.min(4_000, timeoutMs)),
+    });
+    if (res.ok) {
+      const json = (await res.json()) as { data?: Array<{ id?: string }> };
+      const available = (json.data ?? [])
+        .map((m) => m.id?.trim())
+        .filter((id): id is string => Boolean(id && id !== failedModel));
+      for (const preferred of PREFERRED_FALLBACK_MODELS) {
+        if (available.includes(preferred)) return preferred;
+      }
+      if (available.length > 0) return available[0];
+    }
+  } catch {
+    // Ignore /models failure and fall back to static list.
+  }
+  return PREFERRED_FALLBACK_MODELS.find((m) => m !== failedModel) ?? null;
+}
 
 /**
  * Client-facing error copy. Deliberately generic: it never names an env var,
@@ -275,23 +308,26 @@ export async function POST(request: Request) {
     .join("\n");
 
   try {
-    const requestPayload = JSON.stringify({
-      model: config.model,
-      instructions: INVESTIGATOR_INSTRUCTIONS,
-      input:
-        "Channel: " +
-        channel +
-        (precomputedCues ? "\n\nExtracted Pre-Scan Signals:\n" + precomputedCues : "") +
-        "\n\nMessage:\n" +
-        text,
-    });
+    const userInput =
+      "Channel: " +
+      channel +
+      (precomputedCues ? "\n\nExtracted Pre-Scan Signals:\n" + precomputedCues : "") +
+      "\n\nMessage:\n" +
+      text;
 
+    let activeModel = config.model;
     let parsed: unknown;
     let lastOutputChars = 0;
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const remainingMs = UPSTREAM_TIMEOUT_MS - (Date.now() - startedAt);
-      if (attempt > 0 && remainingMs < 8_000) break;
+      if (attempt > 0 && remainingMs < 5_000) break;
+
+      const requestPayload = JSON.stringify({
+        model: activeModel,
+        instructions: INVESTIGATOR_INSTRUCTIONS,
+        input: userInput,
+      });
 
       const upstreamResponse = await fetch(`${config.baseUrl}/responses`, {
         method: "POST",
@@ -307,6 +343,24 @@ export async function POST(request: Request) {
       const upstreamBody = await upstreamResponse.text();
 
       if (!upstreamResponse.ok) {
+        if (upstreamResponse.status === 404 && attempt === 0) {
+          const fallbackModel = await resolveLiveFallbackModel(
+            config.baseUrl,
+            config.apiKey,
+            activeModel,
+            remainingMs
+          );
+          if (fallbackModel && fallbackModel !== activeModel) {
+            logEvent("warn", "analyze.model_fallback", {
+              requestId,
+              fromModel: activeModel,
+              toModel: fallbackModel,
+            });
+            activeModel = fallbackModel;
+            continue;
+          }
+        }
+
         // Upstream bodies can echo the credential, the host, or internal ids.
         // They are logged (redacted) for operators, never forwarded to the client.
         logEvent("warn", "analyze.upstream_error", {

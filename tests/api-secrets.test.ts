@@ -261,3 +261,38 @@ test("upstream timeouts return a generic gateway error", async () => {
   assert.equal(response.status, 504);
   assertNoSecretLeak(body, "timeout");
 });
+
+test("upstream 404 model-not-found automatically discovers a live fallback model", async () => {
+  configure();
+  resetRateLimit();
+  stubFetch(async (url, init) => {
+    if (url.endsWith("/models")) {
+      return upstreamJson({ data: [{ id: "qwen4-35b-a3b" }] }, 200);
+    }
+    const req = JSON.parse(String(init.body)) as { model?: string };
+    if (req.model === MODEL) {
+      return upstreamJson({ error: { message: "Model not found" } }, 404);
+    }
+    return upstreamJson({
+      output_text: JSON.stringify({
+        riskScore: 88,
+        verdict: "High Risk",
+        summary: "Recovered via fallback model.",
+        redFlags: [{ title: "Upfront fee", severity: "high", detail: "Fee demand" }],
+        greenFlags: [],
+        nextSteps: ["Do not pay"],
+        verificationEmail: "Subject: Verify\n\nHi",
+      }),
+    });
+  });
+
+  const response = await POST(
+    makeRequest({ text: "Pay Rs 999 to verify@ybl", channel: "WhatsApp / Telegram" })
+  );
+  const body = await response.text();
+
+  assert.equal(response.status, 200);
+  assertNoSecretLeak(body, "404 fallback");
+  const parsed = JSON.parse(body) as { result: { riskScore: number } };
+  assert.equal(parsed.result.riskScore, 88);
+});

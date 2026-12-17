@@ -31,7 +31,7 @@ OfferShield AI is a multi-agent scam-detection web app built for Indian students
 4. **Side-by-Side Offer Comparison & Export (`app/page.tsx`)**
    - Includes 4 instant demo presets (adding Brand Spoof & KYC Trap), **Compare Offers** mode to evaluate two scanned offers side-by-side, and 1-click **Download .txt** / **Copy Report** safety briefs.
 5. **Adaption AI Final Synthesizer (`app/api/analyze/route.ts`)**
-   - Calls `${ADAPTION_BASE_URL}/responses` (`ADAPTION_MODEL=deepseek-v4-flash`) with all extracted signals, public web intel, and observation-learning memory to produce the calibrated `riskScore` (`80–100` High Risk, `40–70` Caution, `0–24` Low Risk), structured flags, safety steps, and HR verification email, plus live inference latency (`Analyzed via Adaption in [latencyMs]ms`).
+   - Calls `${ADAPTION_BASE_URL}/responses` (`ADAPTION_MODEL=qwen4-35b-a3b`, with automatic `/models` fallback recovery on model-rotation 404s) with all extracted signals, public web intel, and observation-learning memory to produce the calibrated `riskScore` (`85–100` High Risk, `40–70` Caution, `0–20` Low Risk), structured flags, safety steps, and HR verification email, plus live inference latency (`Analyzed via Adaption in [latencyMs]ms`).
 
 ---
 
@@ -41,6 +41,7 @@ OfferShield AI is a multi-agent scam-detection web app built for Indian students
 - **Cold-Start Persistent Observation Memory:** Client scans forward anonymized `priorObservations` and user feedback labels (`scam` / `legitimate` / `accurate`) to `/api/analyze`, preserving learned memory across stateless serverless cold starts.
 - **Bounded Web Intel Latency + 1-Click Manual Checks:** `lib/server/web-intel.ts` enforces a `2.8s` timeout budget across DNS MX, Reddit, and DuckDuckGo lookups and exposes direct verification buttons in the UI.
 - **Side-by-Side Offer Comparison & Report Export:** Users can compare any two local scans side-by-side and download clean `.txt` safety reports.
+- **Automatic Adaption Model-Fallback Bug Fix:** Added live `/models` discovery and fallback retry on `404 Model not found` and switched default `ADAPTION_MODEL` from retired `deepseek-v4-flash` to active `qwen4-35b-a3b`.
 
 ---
 
@@ -84,7 +85,7 @@ OfferShield AI is a multi-agent scam-detection web app built for Indian students
    ```env
    ADAPTION_API_KEY=your_adaption_api_key
    ADAPTION_BASE_URL=https://api.prod.adaptionlabs.ai/api/v1
-   ADAPTION_MODEL=deepseek-v4-flash
+   ADAPTION_MODEL=qwen4-35b-a3b
    ```
 
 3. **Run the development server:**
